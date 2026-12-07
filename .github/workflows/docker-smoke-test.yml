@@ -1,0 +1,89 @@
+
+name: Vote Application Docker Smoke Test
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  docker-smoke-test:
+    name: Build and Smoke Test Vote Application
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout pull request code
+        uses: actions/checkout@v4
+
+      - name: Verify Docker version
+        run: docker --version
+
+      - name: Build Vote application image
+        run: |
+          docker build \
+            -t vote-app:assessment \
+            -f ./vote/Dockerfile \
+            ./vote
+
+      - name: Run container and perform HTTP smoke test
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          CONTAINER_NAME="vote-smoke-test"
+          HOST_PORT="8080"
+          APP_URL="http://127.0.0.1:${HOST_PORT}/"
+          TIMEOUT=60
+
+          cleanup() {
+            exit_code=$?
+
+            if [ "$exit_code" -ne 0 ]; then
+              echo "Smoke test failed. Capturing container logs..."
+              docker logs "$CONTAINER_NAME" || true
+            fi
+
+            echo "Removing test container..."
+            docker rm -f "$CONTAINER_NAME" || true
+
+            exit "$exit_code"
+          }
+
+          trap cleanup EXIT
+
+          echo "Starting Vote application container..."
+
+          docker run -d \
+            --name "$CONTAINER_NAME" \
+            -p "${HOST_PORT}:80" \
+            vote-app:assessment
+
+          echo "Waiting for application readiness..."
+
+          start_time=$SECONDS
+
+          until (( SECONDS - start_time >= TIMEOUT )); do
+
+            HTTP_STATUS=$(curl \
+              -sS \
+              -o /dev/null \
+              -w "%{http_code}" \
+              --max-time 5 \
+              "$APP_URL" || true)
+
+            if [ "$HTTP_STATUS" = "200" ]; then
+              echo "Smoke test successful!"
+              echo "HTTP response: $HTTP_STATUS"
+              exit 0
+            fi
+
+            echo "Application not ready. Current HTTP status: ${HTTP_STATUS:-none}"
+            sleep 2
+
+          done
+
+          echo "ERROR: Application did not return HTTP 200 within ${TIMEOUT} seconds."
+          exit 1
